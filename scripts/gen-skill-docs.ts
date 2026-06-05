@@ -22,6 +22,7 @@ import { externalSkillName, extractHookSafetyProse as _extractHookSafetyProse, e
 import { generatePlanCompletionAuditShip, generatePlanCompletionAuditReview, generatePlanVerificationExec } from './resolvers/review';
 import { ALL_HOST_CONFIGS, ALL_HOST_NAMES, resolveHostArg, getHostConfig } from '../hosts/index';
 import type { HostConfig } from './host-config';
+import { transform as transformCopilot } from './host-adapters/copilot-adapter';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const DRY_RUN = process.argv.includes('--dry-run');
@@ -390,6 +391,10 @@ function processExternalHost(
     }
   }
 
+  if (hostConfig.adapter?.includes('copilot-adapter')) {
+    result = transformCopilot(result, hostConfig);
+  }
+
   // Config-driven: generate metadata (e.g., openai.yaml for Codex)
   if (hostConfig.generation.generateMetadata && !symlinkLoop) {
     const agentsDir = path.join(outputDir, 'agents');
@@ -398,7 +403,42 @@ function processExternalHost(
     fs.writeFileSync(path.join(agentsDir, 'openai.yaml'), generateOpenAIYaml(name, shortDescription));
   }
 
+  if (!DRY_RUN && hostConfig.runtimeRoot.globalFiles?.[name]) {
+    const sourceDir = name.startsWith('gstack-') ? name.slice('gstack-'.length) : name;
+    for (const file of hostConfig.runtimeRoot.globalFiles[name]) {
+      const src = path.join(ROOT, sourceDir, file);
+      const dst = path.join(outputDir, file);
+      if (fs.existsSync(src)) {
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.copyFileSync(src, dst);
+      }
+    }
+  }
+
   return { content: result, outputPath, outputDir, symlinkLoop };
+}
+
+function cleanupAllowlistedHostOutput(hostConfig: HostConfig, tmplPaths: string[]): void {
+  if (DRY_RUN || !hostConfig.generation.includeSkills?.length) return;
+
+  const skillsDir = path.join(ROOT, hostConfig.hostSubdir, 'skills');
+  if (!fs.existsSync(skillsDir)) return;
+
+  const include = new Set(hostConfig.generation.includeSkills);
+  const skip = new Set(hostConfig.generation.skipSkills || []);
+  const expected = new Set<string>();
+
+  for (const tmplPath of tmplPaths) {
+    const dir = path.basename(path.dirname(tmplPath));
+    if (!include.has(dir) || skip.has(dir)) continue;
+    const { name: frontmatterName } = extractNameAndDescription(fs.readFileSync(tmplPath, 'utf-8'));
+    expected.add(externalSkillName(dir === '.' ? '' : dir, frontmatterName || undefined));
+  }
+
+  for (const entry of fs.readdirSync(skillsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || expected.has(entry.name)) continue;
+    fs.rmSync(path.join(skillsDir, entry.name), { recursive: true, force: true });
+  }
 }
 
 function processTemplate(tmplPath: string, host: Host = 'claude'): { outputPath: string; content: string; symlinkLoop?: boolean } {
@@ -495,6 +535,7 @@ function findTemplates(): string[] {
 const ALL_HOSTS: Host[] = ALL_HOST_NAMES as Host[];
 const hostsToRun: Host[] = HOST_ARG_VAL === 'all' ? ALL_HOSTS : [HOST];
 const failures: { host: string; error: Error }[] = [];
+const TEMPLATE_PATHS = findTemplates();
 
 for (const currentHost of hostsToRun) {
   HOST = currentHost;
@@ -504,7 +545,8 @@ for (const currentHost of hostsToRun) {
     const tokenBudget: Array<{ skill: string; lines: number; tokens: number }> = [];
 
     const currentHostConfig = getHostConfig(currentHost);
-    for (const tmplPath of findTemplates()) {
+    cleanupAllowlistedHostOutput(currentHostConfig, TEMPLATE_PATHS);
+    for (const tmplPath of TEMPLATE_PATHS) {
       const dir = path.basename(path.dirname(tmplPath));
 
       // includeSkills allowlist (union logic: include minus skip)
@@ -652,7 +694,7 @@ if (failures.length > 0 && HOST_ARG_VAL === 'all') {
 // Single host dry-run failure already handled above
 
 // After all hosts processed, warn if prefix patches may need re-applying
-if (!DRY_RUN) {
+if (!DRY_RUN && (HOST_ARG_VAL === 'claude' || HOST_ARG_VAL === 'all')) {
   try {
     const configPath = path.join(process.env.HOME || '', '.gstack', 'config.yaml');
     if (fs.existsSync(configPath)) {
@@ -670,7 +712,7 @@ if (!DRY_RUN) {
 // this module async (test/gen-skill-docs.test.ts uses require() to pull
 // extractVoiceTriggers/processVoiceTriggers, which fails on async modules).
 // Freshness is asserted in test/llms-txt-shape.test.ts.
-if (!DRY_RUN) {
+if (!DRY_RUN && (HOST_ARG_VAL === 'claude' || HOST_ARG_VAL === 'all')) {
   void (async () => {
     try {
       const result = await writeLlmsTxt();

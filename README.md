@@ -114,6 +114,7 @@ Or target a specific agent with `./setup --host <name>`:
 | Agent | Flag | Skills install to |
 |-------|------|-------------------|
 | OpenAI Codex CLI | `--host codex` | `~/.codex/skills/gstack-*/` |
+| GitHub Copilot CLI | `--host copilot` | `~/.copilot/skills/gstack-*/` |
 | OpenCode | `--host opencode` | `~/.config/opencode/skills/gstack-*/` |
 | Cursor | `--host cursor` | `~/.cursor/skills/gstack-*/` |
 | Factory Droid | `--host factory` | `~/.factory/skills/gstack-*/` |
@@ -124,6 +125,9 @@ Or target a specific agent with `./setup --host <name>`:
 
 **Want to add support for another agent?** See [docs/ADDING_A_HOST.md](docs/ADDING_A_HOST.md).
 It's one TypeScript config file, zero code changes.
+
+Copilot CLI support is currently a portable v1 skill set, not full browser/runtime
+parity. See [docs/COPILOT.md](docs/COPILOT.md).
 
 ## See it work
 
